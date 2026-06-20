@@ -52,6 +52,7 @@ Rules are grouped by theme. Numbers are stable identifiers (hooks and review out
 | 15 | Delegation | `DELEGATE` | |
 | 16 | Dependency Injection | `DI` | |
 | 24 | Typestate Pattern | `TYPESTATE` | |
+| 25 | NavigationStack | `NAV` | |
 | 6 | Async / Error Handling | `ASYNC` | **Correctness & Safety** |
 | 10 | Force Unwrap / Force Try | `FORCE-UNWRAP` | |
 | 17 | Typed Errors | `ERROR` | |
@@ -1677,6 +1678,120 @@ final class ProfileViewModel {
 
 ---
 
+## Rule 25: NavigationStack
+
+Use value-based `NavigationStack` with a typed `Router`. Never push navigation from a ViewModel.
+
+```swift
+// BAD — deprecated NavigationView
+NavigationView {
+    NavigationLink(destination: DetailView(item: item)) {
+        Text(item.title)
+    }
+}
+
+// BAD — view-based NavigationLink (destination: evaluated eagerly)
+NavigationStack {
+    NavigationLink(destination: ProfileView()) {
+        Text("Profile")
+    }
+}
+
+// GOOD — value-based NavigationStack with typed Router
+enum Route: Hashable {
+    case detail(Item)
+    case profile
+    case settings
+}
+
+@Observable @MainActor
+final class Router {
+    var path = NavigationPath()
+
+    func push(_ route: Route) { path.append(route) }
+    func pop() { path.removeLast() }
+    func popToRoot() { path.removeLast(path.count) }
+}
+
+struct RootView: View {
+    @State private var router = Router()
+
+    var body: some View {
+        NavigationStack(path: $router.path) {
+            HomeView()
+                .navigationDestination(for: Route.self) { route in
+                    switch route {
+                    case .detail(let item): DetailView(item: item)
+                    case .profile:         ProfileView()
+                    case .settings:        SettingsView()
+                    }
+                }
+        }
+        .environment(router)
+    }
+}
+
+// Child view navigates via Router from environment
+struct HomeView: View {
+    @Environment(Router.self) private var router
+
+    var body: some View {
+        Button("Go to Profile") { router.push(.profile) }
+    }
+}
+
+// BAD — ViewModel drives navigation (imports SwiftUI, couples to Router)
+@Observable @MainActor
+final class ItemViewModel {
+    var router: Router  // ViewModel owns navigation = layer violation
+
+    func didTapItem(_ item: Item) {
+        router.push(.detail(item))  // navigation is a presentation concern
+    }
+}
+
+// GOOD — View handles navigation trigger, ViewModel provides intent
+struct ItemView: View {
+    @Environment(Router.self) private var router
+    var viewModel: ItemViewModel
+
+    var body: some View {
+        List(viewModel.items) { item in
+            NavigationLink(item.title, value: Route.detail(item))
+        }
+    }
+}
+```
+
+For heterogeneous or deep-linkable paths, use `NavigationPath` directly. For homogeneous stacks (one destination type only), a typed `[Route]` array is cleaner than `NavigationPath`.
+
+```swift
+// Homogeneous stack — simpler
+@Observable @MainActor
+final class Router {
+    var path: [Route] = []
+}
+
+// Heterogeneous / URL deep-linkable — use NavigationPath
+@Observable @MainActor
+final class Router {
+    var path = NavigationPath()
+}
+```
+
+### Rules
+
+- Replace `NavigationView` with `NavigationStack` — `NavigationView` is deprecated
+- Use value-based `NavigationLink(_:value:)` not destination-based `NavigationLink(destination:)`
+- Define `enum Route: Hashable` for all navigable destinations
+- Route via `@Observable @MainActor final class Router` injected via `@Environment`
+- Place single `.navigationDestination(for: Route.self)` at root, not scattered across child views
+- ViewModels must not import SwiftUI or hold a `Router` reference — navigation is a presentation concern
+- Use `NavigationPath` for heterogeneous/deep-linkable stacks; typed `[Route]` for homogeneous stacks
+- Handle deep links via `onOpenURL` at root, mapping URL → `Route`, then calling `router.push(_:)`
+
+---
+
 ## Review Output Format
 
 One line per finding:
@@ -1695,6 +1810,9 @@ path/to/Service.swift:7: ASYNC — `try?` swallowing error on critical path → 
 path/to/Screen.swift:4: STRUCTURE — commented-out code → delete
 path/to/Store.swift:3: ACCESS — `var items` fully public, mutated only internally → `private(set) var items`
 path/to/Requestable.swift:36: EXTENSION — business logic on foreign type `Dictionary` → move to own type
+path/to/AppView.swift:5: NAV — `NavigationView` is deprecated → replace with `NavigationStack`
+path/to/HomeView.swift:22: NAV — destination-based `NavigationLink(destination:)` → use value-based `NavigationLink(_:value:)` + `.navigationDestination(for:)`
+path/to/ItemViewModel.swift:8: NAV — ViewModel holds `Router` reference → navigation is a presentation concern; move to View
 ```
 
 ```
@@ -1725,6 +1843,6 @@ ProfileState.swift:3 — TYPESTATE — `isLoading: Bool` + `user: User?` → sin
 PointsViewModel.swift:6 — MANAGER — scoring logic in VM → extract to Manager
 ```
 
-Severity tags: `NAMING` `COMMENT` `MVVM` `POP` `OVER-ENGINEER` `ANON-OBJECT` `ACCESS` `EXTENSION` `ASYNC` `STRUCTURE` `FORCE-UNWRAP` `COLOR` `HIG` `FOLDER` `MANAGER` `DELEGATE` `DI` `ERROR` `L10N` `MAGIC` `LOGGING` `TEST` `INIT` `STREAM` `TYPESTATE`
+Severity tags: `NAMING` `COMMENT` `MVVM` `POP` `OVER-ENGINEER` `ANON-OBJECT` `ACCESS` `EXTENSION` `ASYNC` `STRUCTURE` `FORCE-UNWRAP` `COLOR` `HIG` `FOLDER` `MANAGER` `DELEGATE` `DI` `ERROR` `L10N` `MAGIC` `LOGGING` `TEST` `INIT` `STREAM` `TYPESTATE` `NAV`
 
 When fixing: make minimal edits — don't rewrite surrounding code unless it violates a rule.
