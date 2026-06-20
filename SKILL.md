@@ -1235,7 +1235,7 @@ let greeting = String(localized: "hello_name \(name)")
 
 No inline numeric literals for **domain values** — thresholds, durations, counts, ratios, prices. These get named constants or `enum` cases.
 
-**Exempt (inline is fine):** the canonical 8pt-grid spacing values (`4, 8, 12, 16, 20, 24, 32`) and the HIG tap-target `44`. These are well-known design constants; Rules 11–12 show them inline and that is correct. Promoting them to `Spacing.*` / `HIG.*` tokens is encouraged for reuse but **not required** — and never flagged as a violation. Non-grid layout numbers (`13`, `17`, `37`) ARE violations: snap to the grid or name them.
+**Exempt (inline is fine):** the canonical 8pt-grid spacing values (`4, 8, 12, 16, 20, 24, 32`) and the HIG tap-target `44`. These are well-known design constants; Rules 11–12 show them inline and that is correct. Promoting them to `Spacing.*` / `Metrics.*` tokens is encouraged for reuse but **not required** — and never flagged as a violation. Non-grid layout numbers (`13`, `17`, `37`) ARE violations: snap to the grid or name them.
 
 ```swift
 // OK — canonical grid + HIG values inline (matches Rules 11–12)
@@ -1268,14 +1268,14 @@ enum Radius {
     static let pill: CGFloat = 9999
 }
 
-enum HIG {
+enum Metrics {
     static let minimumTapTarget: CGFloat = 44
 }
 
 // GOOD — tokens (optional for grid values, encouraged for reuse)
 .padding(.horizontal, Spacing.md)
 .cornerRadius(Radius.sm)
-.frame(minWidth: HIG.minimumTapTarget, minHeight: HIG.minimumTapTarget)
+.frame(minWidth: Metrics.minimumTapTarget, minHeight: Metrics.minimumTapTarget)
 
 // GOOD — domain constants near their domain (REQUIRED, not optional)
 extension CreditPolicy {
@@ -1289,7 +1289,7 @@ extension CreditPolicy {
 - **Domain values** (thresholds, durations, counts, prices, ratios) MUST be named constants — never inline
 - **Layout values:** canonical 8pt grid (`4, 8, 12, 16, 20, 24, 32`) and HIG `44` are exempt — inline is fine, tokens optional
 - Off-grid layout literals (`13`, `17`, …) are violations — snap to grid or name them
-- Design tokens (`Spacing`, `Radius`, `HIG`) live in `Theme/`
+- Design tokens (`Spacing`, `Radius`, `Metrics`) live in `Theme/`
 - Domain-specific constants live in `extension` on the owning type, not global scope
 - `0` and `1` in ratio/multiplier expressions are exempt
 - Color literals are covered by Rule 11; fixed font sizes by Rule 12
