@@ -131,8 +131,40 @@ if points > 0 && !settings.isPaused && date.isToday { ... }
 // BAD — async work fired directly in view
 .onAppear { await service.load() }
 
-// GOOD — ViewModel owns the Task
+// GOOD — ViewModel owns the Task; .onAppear for sync triggers only
 .onAppear { viewModel.load() }
+
+// GOOD — .task for async observation (auto-cancels when view disappears)
+.task { await viewModel.subscribe() }
+
+// BAD — Binding(get:set:) constructed inline in body (re-creates every render)
+.alert("Error", isPresented: Binding(
+    get: { viewModel.state.error != nil },
+    set: { if !$0 { viewModel.dismissError() } }
+)) { ... }
+
+// GOOD — extract to a computed Binding property outside body
+private var isShowingError: Binding<Bool> {
+    Binding(
+        get: { viewModel.state.error != nil },
+        set: { if !$0 { viewModel.dismissError() } }
+    )
+}
+
+// BAD — SwiftUI imported in ViewModel so withAnimation can be called there
+import SwiftUI  // in a ViewModel file
+func load() {
+    Task { withAnimation { state = .loaded(items) } }
+}
+
+// GOOD — animation is a presentation concern; ViewModel stays framework-free
+// ViewModel: plain assignment, no SwiftUI import
+func load() {
+    Task { state = .loaded(items) }
+}
+// View: drives animation via .animation(_:value:) keyed on the changing value
+List { ... }
+    .animation(.default, value: viewModel.state.items)
 ```
 
 **ViewModel violations to flag:**
@@ -167,6 +199,30 @@ struct HomeView: View {
     @State private var viewModel = HomeViewModel()
 }
 ```
+
+**Property wrapper decision table:**
+
+| Situation | Use |
+|---|---|
+| View owns the object's lifecycle | `@State` |
+| Child view needs bindings into an `@Observable` | `@Bindable` |
+| App-wide object pushed down the tree | `@Environment` |
+| Read-only reference, no binding needed | plain `let` / `var` |
+
+```swift
+// GOOD — parent owns VM with @State, child gets @Bindable for bindings
+struct ParentView: View {
+    @State private var viewModel = HomeViewModel()
+    var body: some View { ChildView(viewModel: viewModel) }
+}
+
+struct ChildView: View {
+    @Bindable var viewModel: HomeViewModel   // bindings into parent's VM
+    var body: some View { TextField("Name", text: $viewModel.name) }
+}
+```
+
+**Never** use `@AppStorage` inside an `@Observable` class — see Rule 5.
 
 ---
 
@@ -312,6 +368,17 @@ private func debugDescription(of date: Date) -> String {
 - Stored `Task` properties must use `[weak self]` and cancel in `deinit`
 
 ```swift
+// BAD — no guard; calling load() twice (e.g. on each .onAppear) double-fetches
+func load() {
+    Task { state = .loading; let items = try await repo.fetchAll(); state = .loaded(items) }
+}
+
+// GOOD — guard prevents redundant work when view re-appears
+func load() {
+    guard case .idle = state else { return }
+    Task { state = .loading; let items = try await repo.fetchAll(); state = .loaded(items) }
+}
+
 // BAD — silent failure on purchase
 let result = try? await StoreKit.purchase(product)
 
@@ -1618,6 +1685,9 @@ One line per finding:
 path/to/File.swift:42: NAMING — `userID` → `userId`
 path/to/File.swift:88: COMMENT — explains what, not why → remove
 path/to/View.swift:15: MVVM — business logic in view body → move to ViewModel
+path/to/View.swift:28: MVVM — `Binding(get:set:)` inline in body → extract to computed Binding property
+path/to/View.swift:33: MVVM — `withAnimation` in ViewModel (requires SwiftUI import) → use `.animation(_:value:)` on the container in View
+path/to/ViewModel.swift:24: ASYNC — no guard before Task spawn in `load()` → add `guard case .idle = state else { return }`
 path/to/Store.swift:9: POP — protocol with one impl, no mock → remove protocol
 path/to/Store.swift:31: OVER-ENGINEER — manual UserDefaults get/set → @AppStorage
 path/to/Service.swift:12: ANON-OBJECT — inline `JSONDecoder()` at call site → use `JSONDecoder.shared` or inject
