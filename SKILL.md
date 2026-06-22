@@ -53,6 +53,7 @@ Rules are grouped by theme. Numbers are stable identifiers (hooks and review out
 | 16 | Dependency Injection | `DI` | |
 | 24 | Typestate Pattern | `TYPESTATE` | |
 | 25 | NavigationStack | `NAV` | |
+| 26 | Parameter Struct | `PARAM` | |
 | 6 | Async / Error Handling | `ASYNC` | **Correctness & Safety** |
 | 10 | Force Unwrap / Force Try | `FORCE-UNWRAP` | |
 | 17 | Typed Errors | `ERROR` | |
@@ -1792,6 +1793,70 @@ final class Router {
 
 ---
 
+## Rule 26: Parameter Struct
+
+When a function or initializer requires 4 or more parameters, extract them into a dedicated struct.
+
+```swift
+// BAD — 4+ inline parameters
+func fetchTodos(
+    searchText: String,
+    showCompleted: Bool,
+    sortOrder: SortOrder,
+    limit: Int
+) async throws -> [Todo] { ... }
+
+// called at callsite — hard to read, no defaults without overloads
+let todos = try await repo.fetchTodos(searchText: "", showCompleted: true, sortOrder: .createdAt, limit: 50)
+
+// GOOD — parameter struct
+struct TodoFilter {
+    var searchText: String = ""
+    var showCompleted: Bool = true
+    var sortOrder: SortOrder = .createdAt
+    var limit: Int = 50
+
+    enum SortOrder { case createdAt, title }
+}
+
+func fetchTodos(_ filter: TodoFilter = TodoFilter()) async throws -> [Todo] { ... }
+
+// callsite — readable, extensible, default-able
+let todos = try await repo.fetchTodos()
+let filtered = try await repo.fetchTodos(TodoFilter(searchText: "buy", showCompleted: false))
+```
+
+Struct can carry logic that belongs with its data:
+
+```swift
+extension TodoFilter {
+    func apply(to todos: [Todo]) -> [Todo] {
+        todos
+            .filter { showCompleted || !$0.isCompleted }
+            .filter { searchText.isEmpty || $0.title.localizedCaseInsensitiveContains(searchText) }
+            .sorted {
+                switch sortOrder {
+                case .createdAt: $0.createdAt < $1.createdAt
+                case .title:     $0.title < $1.title
+                }
+            }
+    }
+
+    var isActive: Bool { !searchText.isEmpty || !showCompleted }
+}
+```
+
+### Rules
+
+- 4+ parameters → extract to a named struct (name it `<Domain>Params`, `<Domain>Filter`, `<Domain>Config`, `<Domain>Request`)
+- Struct lives next to its consumer or in `Models/` if shared across layers
+- Give parameters sensible defaults — callsite should only supply what differs
+- Logic that operates on the parameters belongs in the struct, not scattered at callsites
+- 2–3 clearly ordered primitives are fine inline (`clamp(_ value: Double, min: Double, max: Double)`)
+- System API overrides where you don't control the signature are exempt
+
+---
+
 ## Review Output Format
 
 One line per finding:
@@ -1813,6 +1878,7 @@ path/to/Requestable.swift:36: EXTENSION — business logic on foreign type `Dict
 path/to/AppView.swift:5: NAV — `NavigationView` is deprecated → replace with `NavigationStack`
 path/to/HomeView.swift:22: NAV — destination-based `NavigationLink(destination:)` → use value-based `NavigationLink(_:value:)` + `.navigationDestination(for:)`
 path/to/ItemViewModel.swift:8: NAV — ViewModel holds `Router` reference → navigation is a presentation concern; move to View
+path/to/TodoRepository.swift:17: PARAM — `fetchTodos(searchText:showCompleted:sortOrder:limit:)` has 4 params → extract to `TodoFilter` struct
 ```
 
 ```
@@ -1843,6 +1909,6 @@ ProfileState.swift:3 — TYPESTATE — `isLoading: Bool` + `user: User?` → sin
 PointsViewModel.swift:6 — MANAGER — scoring logic in VM → extract to Manager
 ```
 
-Severity tags: `NAMING` `COMMENT` `MVVM` `POP` `OVER-ENGINEER` `ANON-OBJECT` `ACCESS` `EXTENSION` `ASYNC` `STRUCTURE` `FORCE-UNWRAP` `COLOR` `HIG` `FOLDER` `MANAGER` `DELEGATE` `DI` `ERROR` `L10N` `MAGIC` `LOGGING` `TEST` `INIT` `STREAM` `TYPESTATE` `NAV`
+Severity tags: `NAMING` `COMMENT` `MVVM` `POP` `OVER-ENGINEER` `ANON-OBJECT` `ACCESS` `EXTENSION` `ASYNC` `STRUCTURE` `FORCE-UNWRAP` `COLOR` `HIG` `FOLDER` `MANAGER` `DELEGATE` `DI` `ERROR` `L10N` `MAGIC` `LOGGING` `TEST` `INIT` `STREAM` `TYPESTATE` `NAV` `PARAM`
 
 When fixing: make minimal edits — don't rewrite surrounding code unless it violates a rule.

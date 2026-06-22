@@ -21,6 +21,12 @@ struct TodoListView: View {
                 todoSection
             }
             .navigationTitle("My Todos")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    filterMenu
+                }
+            }
+            .searchable(text: $viewModel.filter.searchText, prompt: "Search todos")
         }
         .onAppear { viewModel.load() }
         .alert(
@@ -46,13 +52,13 @@ struct TodoListView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, Spacing.md)
             }
-        } else if viewModel.state.todos.isEmpty {
+        } else if viewModel.filteredTodos.isEmpty {
             Section {
                 emptyStateView
             }
         } else {
             Section {
-                ForEach(viewModel.state.todos) { todo in
+                ForEach(viewModel.filteredTodos) { todo in
                     TodoItemRow(todo: todo) {
                         viewModel.toggleTodo(todoId: todo.id)
                     }
@@ -61,6 +67,20 @@ struct TodoListView: View {
                     viewModel.deleteTodos(at: offsets)
                 }
             }
+        }
+    }
+
+    private var filterMenu: some View {
+        Menu {
+            Toggle("Show Completed", isOn: $viewModel.filter.showCompleted)
+            Divider()
+            Picker("Sort by", selection: $viewModel.filter.sortOrder) {
+                ForEach(TodoFilter.SortOrder.allCases, id: \.self) { order in
+                    Text(order.label).tag(order)
+                }
+            }
+        } label: {
+            Label("Filter", systemImage: viewModel.filter.isActive ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
         }
     }
 
