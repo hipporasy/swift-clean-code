@@ -52,6 +52,8 @@ Rules are grouped by theme. Numbers are stable identifiers (hooks and review out
 | 15 | Delegation | `DELEGATE` | |
 | 16 | Dependency Injection | `DI` | |
 | 24 | Typestate Pattern | `TYPESTATE` | |
+| 25 | NavigationStack | `NAV` | |
+| 26 | Parameter Struct | `PARAM` | |
 | 6 | Async / Error Handling | `ASYNC` | **Correctness & Safety** |
 | 10 | Force Unwrap / Force Try | `FORCE-UNWRAP` | |
 | 17 | Typed Errors | `ERROR` | |
@@ -131,8 +133,40 @@ if points > 0 && !settings.isPaused && date.isToday { ... }
 // BAD — async work fired directly in view
 .onAppear { await service.load() }
 
-// GOOD — ViewModel owns the Task
+// GOOD — ViewModel owns the Task; .onAppear for sync triggers only
 .onAppear { viewModel.load() }
+
+// GOOD — .task for async observation (auto-cancels when view disappears)
+.task { await viewModel.subscribe() }
+
+// BAD — Binding(get:set:) constructed inline in body (re-creates every render)
+.alert("Error", isPresented: Binding(
+    get: { viewModel.state.error != nil },
+    set: { if !$0 { viewModel.dismissError() } }
+)) { ... }
+
+// GOOD — extract to a computed Binding property outside body
+private var isShowingError: Binding<Bool> {
+    Binding(
+        get: { viewModel.state.error != nil },
+        set: { if !$0 { viewModel.dismissError() } }
+    )
+}
+
+// BAD — SwiftUI imported in ViewModel so withAnimation can be called there
+import SwiftUI  // in a ViewModel file
+func load() {
+    Task { withAnimation { state = .loaded(items) } }
+}
+
+// GOOD — animation is a presentation concern; ViewModel stays framework-free
+// ViewModel: plain assignment, no SwiftUI import
+func load() {
+    Task { state = .loaded(items) }
+}
+// View: drives animation via .animation(_:value:) keyed on the changing value
+List { ... }
+    .animation(.default, value: viewModel.state.items)
 ```
 
 **ViewModel violations to flag:**
@@ -167,6 +201,30 @@ struct HomeView: View {
     @State private var viewModel = HomeViewModel()
 }
 ```
+
+**Property wrapper decision table:**
+
+| Situation | Use |
+|---|---|
+| View owns the object's lifecycle | `@State` |
+| Child view needs bindings into an `@Observable` | `@Bindable` |
+| App-wide object pushed down the tree | `@Environment` |
+| Read-only reference, no binding needed | plain `let` / `var` |
+
+```swift
+// GOOD — parent owns VM with @State, child gets @Bindable for bindings
+struct ParentView: View {
+    @State private var viewModel = HomeViewModel()
+    var body: some View { ChildView(viewModel: viewModel) }
+}
+
+struct ChildView: View {
+    @Bindable var viewModel: HomeViewModel   // bindings into parent's VM
+    var body: some View { TextField("Name", text: $viewModel.name) }
+}
+```
+
+**Never** use `@AppStorage` inside an `@Observable` class — see Rule 5.
 
 ---
 
@@ -312,6 +370,17 @@ private func debugDescription(of date: Date) -> String {
 - Stored `Task` properties must use `[weak self]` and cancel in `deinit`
 
 ```swift
+// BAD — no guard; calling load() twice (e.g. on each .onAppear) double-fetches
+func load() {
+    Task { state = .loading; let items = try await repo.fetchAll(); state = .loaded(items) }
+}
+
+// GOOD — guard prevents redundant work when view re-appears
+func load() {
+    guard case .idle = state else { return }
+    Task { state = .loading; let items = try await repo.fetchAll(); state = .loaded(items) }
+}
+
 // BAD — silent failure on purchase
 let result = try? await StoreKit.purchase(product)
 
@@ -1168,7 +1237,7 @@ let greeting = String(localized: "hello_name \(name)")
 
 No inline numeric literals for **domain values** — thresholds, durations, counts, ratios, prices. These get named constants or `enum` cases.
 
-**Exempt (inline is fine):** the canonical 8pt-grid spacing values (`4, 8, 12, 16, 20, 24, 32`) and the HIG tap-target `44`. These are well-known design constants; Rules 11–12 show them inline and that is correct. Promoting them to `Spacing.*` / `HIG.*` tokens is encouraged for reuse but **not required** — and never flagged as a violation. Non-grid layout numbers (`13`, `17`, `37`) ARE violations: snap to the grid or name them.
+**Exempt (inline is fine):** the canonical 8pt-grid spacing values (`4, 8, 12, 16, 20, 24, 32`) and the HIG tap-target `44`. These are well-known design constants; Rules 11–12 show them inline and that is correct. Promoting them to `Spacing.*` / `Metrics.*` tokens is encouraged for reuse but **not required** — and never flagged as a violation. Non-grid layout numbers (`13`, `17`, `37`) ARE violations: snap to the grid or name them.
 
 ```swift
 // OK — canonical grid + HIG values inline (matches Rules 11–12)
@@ -1201,14 +1270,14 @@ enum Radius {
     static let pill: CGFloat = 9999
 }
 
-enum HIG {
+enum Metrics {
     static let minimumTapTarget: CGFloat = 44
 }
 
 // GOOD — tokens (optional for grid values, encouraged for reuse)
 .padding(.horizontal, Spacing.md)
 .cornerRadius(Radius.sm)
-.frame(minWidth: HIG.minimumTapTarget, minHeight: HIG.minimumTapTarget)
+.frame(minWidth: Metrics.minimumTapTarget, minHeight: Metrics.minimumTapTarget)
 
 // GOOD — domain constants near their domain (REQUIRED, not optional)
 extension CreditPolicy {
@@ -1222,7 +1291,7 @@ extension CreditPolicy {
 - **Domain values** (thresholds, durations, counts, prices, ratios) MUST be named constants — never inline
 - **Layout values:** canonical 8pt grid (`4, 8, 12, 16, 20, 24, 32`) and HIG `44` are exempt — inline is fine, tokens optional
 - Off-grid layout literals (`13`, `17`, …) are violations — snap to grid or name them
-- Design tokens (`Spacing`, `Radius`, `HIG`) live in `Theme/`
+- Design tokens (`Spacing`, `Radius`, `Metrics`) live in `Theme/`
 - Domain-specific constants live in `extension` on the owning type, not global scope
 - `0` and `1` in ratio/multiplier expressions are exempt
 - Color literals are covered by Rule 11; fixed font sizes by Rule 12
@@ -1610,6 +1679,184 @@ final class ProfileViewModel {
 
 ---
 
+## Rule 25: NavigationStack
+
+Use value-based `NavigationStack` with a typed `Router`. Never push navigation from a ViewModel.
+
+```swift
+// BAD — deprecated NavigationView
+NavigationView {
+    NavigationLink(destination: DetailView(item: item)) {
+        Text(item.title)
+    }
+}
+
+// BAD — view-based NavigationLink (destination: evaluated eagerly)
+NavigationStack {
+    NavigationLink(destination: ProfileView()) {
+        Text("Profile")
+    }
+}
+
+// GOOD — value-based NavigationStack with typed Router
+enum Route: Hashable {
+    case detail(Item)
+    case profile
+    case settings
+}
+
+@Observable @MainActor
+final class Router {
+    var path = NavigationPath()
+
+    func push(_ route: Route) { path.append(route) }
+    func pop() { path.removeLast() }
+    func popToRoot() { path.removeLast(path.count) }
+}
+
+struct RootView: View {
+    @State private var router = Router()
+
+    var body: some View {
+        NavigationStack(path: $router.path) {
+            HomeView()
+                .navigationDestination(for: Route.self) { route in
+                    switch route {
+                    case .detail(let item): DetailView(item: item)
+                    case .profile:         ProfileView()
+                    case .settings:        SettingsView()
+                    }
+                }
+        }
+        .environment(router)
+    }
+}
+
+// Child view navigates via Router from environment
+struct HomeView: View {
+    @Environment(Router.self) private var router
+
+    var body: some View {
+        Button("Go to Profile") { router.push(.profile) }
+    }
+}
+
+// BAD — ViewModel drives navigation (imports SwiftUI, couples to Router)
+@Observable @MainActor
+final class ItemViewModel {
+    var router: Router  // ViewModel owns navigation = layer violation
+
+    func didTapItem(_ item: Item) {
+        router.push(.detail(item))  // navigation is a presentation concern
+    }
+}
+
+// GOOD — View handles navigation trigger, ViewModel provides intent
+struct ItemView: View {
+    @Environment(Router.self) private var router
+    var viewModel: ItemViewModel
+
+    var body: some View {
+        List(viewModel.items) { item in
+            NavigationLink(item.title, value: Route.detail(item))
+        }
+    }
+}
+```
+
+For heterogeneous or deep-linkable paths, use `NavigationPath` directly. For homogeneous stacks (one destination type only), a typed `[Route]` array is cleaner than `NavigationPath`.
+
+```swift
+// Homogeneous stack — simpler
+@Observable @MainActor
+final class Router {
+    var path: [Route] = []
+}
+
+// Heterogeneous / URL deep-linkable — use NavigationPath
+@Observable @MainActor
+final class Router {
+    var path = NavigationPath()
+}
+```
+
+### Rules
+
+- Replace `NavigationView` with `NavigationStack` — `NavigationView` is deprecated
+- Use value-based `NavigationLink(_:value:)` not destination-based `NavigationLink(destination:)`
+- Define `enum Route: Hashable` for all navigable destinations
+- Route via `@Observable @MainActor final class Router` injected via `@Environment`
+- Place single `.navigationDestination(for: Route.self)` at root, not scattered across child views
+- ViewModels must not import SwiftUI or hold a `Router` reference — navigation is a presentation concern
+- Use `NavigationPath` for heterogeneous/deep-linkable stacks; typed `[Route]` for homogeneous stacks
+- Handle deep links via `onOpenURL` at root, mapping URL → `Route`, then calling `router.push(_:)`
+
+---
+
+## Rule 26: Parameter Struct
+
+When a function or initializer requires 4 or more parameters, extract them into a dedicated struct.
+
+```swift
+// BAD — 4+ inline parameters
+func fetchTodos(
+    searchText: String,
+    showCompleted: Bool,
+    sortOrder: SortOrder,
+    limit: Int
+) async throws -> [Todo] { ... }
+
+// called at callsite — hard to read, no defaults without overloads
+let todos = try await repo.fetchTodos(searchText: "", showCompleted: true, sortOrder: .createdAt, limit: 50)
+
+// GOOD — parameter struct
+struct TodoFilter {
+    var searchText: String = ""
+    var showCompleted: Bool = true
+    var sortOrder: SortOrder = .createdAt
+    var limit: Int = 50
+
+    enum SortOrder { case createdAt, title }
+}
+
+func fetchTodos(_ filter: TodoFilter = TodoFilter()) async throws -> [Todo] { ... }
+
+// callsite — readable, extensible, default-able
+let todos = try await repo.fetchTodos()
+let filtered = try await repo.fetchTodos(TodoFilter(searchText: "buy", showCompleted: false))
+```
+
+Struct can carry logic that belongs with its data:
+
+```swift
+extension TodoFilter {
+    func apply(to todos: [Todo]) -> [Todo] {
+        todos
+            .filter { showCompleted || !$0.isCompleted }
+            .filter { searchText.isEmpty || $0.title.localizedCaseInsensitiveContains(searchText) }
+            .sorted {
+                switch sortOrder {
+                case .createdAt: $0.createdAt < $1.createdAt
+                case .title:     $0.title < $1.title
+                }
+            }
+    }
+
+    var isActive: Bool { !searchText.isEmpty || !showCompleted }
+}
+```
+
+### Rules
+
+- 4+ parameters → extract to a named struct (name it `<Domain>Params`, `<Domain>Filter`, `<Domain>Config`, `<Domain>Request`)
+- Struct lives next to its consumer or in `Models/` if shared across layers
+- Give parameters sensible defaults — callsite should only supply what differs
+- Logic that operates on the parameters belongs in the struct, not scattered at callsites
+- 2–3 clearly ordered primitives are fine inline (`clamp(_ value: Double, min: Double, max: Double)`)
+- System API overrides where you don't control the signature are exempt
+
+---
+
 ## Review Output Format
 
 One line per finding:
@@ -1618,6 +1865,9 @@ One line per finding:
 path/to/File.swift:42: NAMING — `userID` → `userId`
 path/to/File.swift:88: COMMENT — explains what, not why → remove
 path/to/View.swift:15: MVVM — business logic in view body → move to ViewModel
+path/to/View.swift:28: MVVM — `Binding(get:set:)` inline in body → extract to computed Binding property
+path/to/View.swift:33: MVVM — `withAnimation` in ViewModel (requires SwiftUI import) → use `.animation(_:value:)` on the container in View
+path/to/ViewModel.swift:24: ASYNC — no guard before Task spawn in `load()` → add `guard case .idle = state else { return }`
 path/to/Store.swift:9: POP — protocol with one impl, no mock → remove protocol
 path/to/Store.swift:31: OVER-ENGINEER — manual UserDefaults get/set → @AppStorage
 path/to/Service.swift:12: ANON-OBJECT — inline `JSONDecoder()` at call site → use `JSONDecoder.shared` or inject
@@ -1625,6 +1875,10 @@ path/to/Service.swift:7: ASYNC — `try?` swallowing error on critical path → 
 path/to/Screen.swift:4: STRUCTURE — commented-out code → delete
 path/to/Store.swift:3: ACCESS — `var items` fully public, mutated only internally → `private(set) var items`
 path/to/Requestable.swift:36: EXTENSION — business logic on foreign type `Dictionary` → move to own type
+path/to/AppView.swift:5: NAV — `NavigationView` is deprecated → replace with `NavigationStack`
+path/to/HomeView.swift:22: NAV — destination-based `NavigationLink(destination:)` → use value-based `NavigationLink(_:value:)` + `.navigationDestination(for:)`
+path/to/ItemViewModel.swift:8: NAV — ViewModel holds `Router` reference → navigation is a presentation concern; move to View
+path/to/TodoRepository.swift:17: PARAM — `fetchTodos(searchText:showCompleted:sortOrder:limit:)` has 4 params → extract to `TodoFilter` struct
 ```
 
 ```
@@ -1655,6 +1909,6 @@ ProfileState.swift:3 — TYPESTATE — `isLoading: Bool` + `user: User?` → sin
 PointsViewModel.swift:6 — MANAGER — scoring logic in VM → extract to Manager
 ```
 
-Severity tags: `NAMING` `COMMENT` `MVVM` `POP` `OVER-ENGINEER` `ANON-OBJECT` `ACCESS` `EXTENSION` `ASYNC` `STRUCTURE` `FORCE-UNWRAP` `COLOR` `HIG` `FOLDER` `MANAGER` `DELEGATE` `DI` `ERROR` `L10N` `MAGIC` `LOGGING` `TEST` `INIT` `STREAM` `TYPESTATE`
+Severity tags: `NAMING` `COMMENT` `MVVM` `POP` `OVER-ENGINEER` `ANON-OBJECT` `ACCESS` `EXTENSION` `ASYNC` `STRUCTURE` `FORCE-UNWRAP` `COLOR` `HIG` `FOLDER` `MANAGER` `DELEGATE` `DI` `ERROR` `L10N` `MAGIC` `LOGGING` `TEST` `INIT` `STREAM` `TYPESTATE` `NAV` `PARAM`
 
 When fixing: make minimal edits — don't rewrite surrounding code unless it violates a rule.

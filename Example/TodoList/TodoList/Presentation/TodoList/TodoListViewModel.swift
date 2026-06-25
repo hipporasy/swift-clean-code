@@ -12,6 +12,7 @@ import OSLog
 final class TodoListViewModel {
     private(set) var state: ListState = .idle
     var newItemTitle = ""
+    var filter = TodoFilter()
 
     private let repository: any TodoProviding
     private let logger = Logger(subsystem: "dev.hipporasy.TodoList", category: "TodoList")
@@ -74,6 +75,10 @@ final class TodoListViewModel {
                 state = .failed(asSaveError(error), state.todos)
             }
         }
+    }
+
+    var filteredTodos: [Todo] {
+        filter.apply(to: state.todos)
     }
 
     func dismissError() {
